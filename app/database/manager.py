@@ -51,6 +51,8 @@ class DatabaseManager:
         return self.cursor.rowcount > 0
 
     def get_by_maps_url(self, maps_url):
+        """Returns (id, phone, website) if a business with this
+        maps_url already exists, else None."""
         self.cursor.execute(
             "SELECT id, phone, website FROM businesses WHERE maps_url = ?",
             (maps_url,),
@@ -58,6 +60,8 @@ class DatabaseManager:
         return self.cursor.fetchone()
 
     def update_contact_info(self, business_id, phone, website):
+        """Fills in phone/website on an existing row without
+        overwriting data it already has."""
         self.cursor.execute("""
             UPDATE businesses
             SET
@@ -104,23 +108,62 @@ class DatabaseManager:
         return self.cursor.fetchall()
 
     def mark_contacted(self, business_id):
+        """Records a successful WhatsApp send."""
         self.cursor.execute("""
             UPDATE businesses
-            SET contacted = 1
+            SET
+                contacted = 1,
+                status = CASE WHEN status = 'new'
+                              THEN 'contacted' ELSE status END,
+                last_contacted_at = CURRENT_TIMESTAMP
             WHERE id = ?
         """, (business_id,))
         self.conn.commit()
 
     def mark_whatsapp_failed(self, business_id):
-        """Marks a business as failed-to-send, so it won't be
-        retried in future campaigns. It'll instead show up in the
-        cold-call export."""
+        """Marks a business as unreachable on WhatsApp, so it's
+        never retried and shows up in the cold-call export."""
         self.cursor.execute("""
             UPDATE businesses
-            SET whatsapp_failed = 1
+            SET
+                whatsapp_failed = 1,
+                status = CASE WHEN status = 'new'
+                              THEN 'call_only' ELSE status END
             WHERE id = ?
         """, (business_id,))
         self.conn.commit()
+
+    def get_stats(self):
+        """Headline numbers for the `stats` command."""
+        c = self.cursor
+
+        c.execute("SELECT COUNT(*) FROM businesses")
+        total = c.fetchone()[0]
+
+        c.execute("""
+            SELECT COUNT(*) FROM businesses
+            WHERE phone IS NOT NULL AND phone != ''
+        """)
+        with_phone = c.fetchone()[0]
+
+        c.execute("""
+            SELECT COUNT(*) FROM businesses
+            WHERE website IS NULL OR website = ''
+        """)
+        no_website = c.fetchone()[0]
+
+        c.execute("""
+            SELECT status, COUNT(*) FROM businesses
+            GROUP BY status ORDER BY COUNT(*) DESC
+        """)
+        by_status = dict(c.fetchall())
+
+        return {
+            "total": total,
+            "with_phone": with_phone,
+            "no_website": no_website,
+            "by_status": by_status,
+        }
 
     def close(self):
         self.conn.close()

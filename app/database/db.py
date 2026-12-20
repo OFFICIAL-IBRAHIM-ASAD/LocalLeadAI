@@ -13,6 +13,21 @@ DATA_DIR.mkdir(exist_ok=True)
 # Database file
 DB_PATH = DATA_DIR / "businesses.db"
 
+# Columns added after the first version of the table. Each is added
+# automatically to older databases, so nothing ever needs to be
+# deleted or re-scraped when the schema grows.
+#
+# status values: new, contacted, replied, interested, demo_sent,
+#                closed, not_interested, call_only
+NEW_COLUMNS = {
+    "whatsapp_failed": "INTEGER DEFAULT 0",
+    "status": "TEXT DEFAULT 'new'",
+    "follow_up_date": "TEXT",
+    "last_contacted_at": "TIMESTAMP",
+    "lead_score": "REAL",
+    "notes": "TEXT",
+}
+
 
 def get_connection():
     """
@@ -23,8 +38,8 @@ def get_connection():
 
 def create_tables():
     """
-    Creates the businesses table if it doesn't exist, and adds
-    any new columns that older databases might be missing.
+    Creates the businesses table if it doesn't exist, then adds any
+    columns an older database is missing.
     """
 
     conn = get_connection()
@@ -62,15 +77,25 @@ def create_tables():
         )
     """)
 
-    # Migration: add whatsapp_failed column if it doesn't exist yet
-    # (older databases created before this feature won't have it).
     cursor.execute("PRAGMA table_info(businesses)")
     existing_columns = {row[1] for row in cursor.fetchall()}
 
-    if "whatsapp_failed" not in existing_columns:
-        cursor.execute(
-            "ALTER TABLE businesses ADD COLUMN whatsapp_failed INTEGER DEFAULT 0"
-        )
+    for column, definition in NEW_COLUMNS.items():
+        if column not in existing_columns:
+            cursor.execute(
+                f"ALTER TABLE businesses ADD COLUMN {column} {definition}"
+            )
+
+    # Bring status in line with the older yes/no flags. Safe to run
+    # every time: it only touches rows still at 'new'.
+    cursor.execute("""
+        UPDATE businesses SET status = 'contacted'
+        WHERE contacted = 1 AND status = 'new'
+    """)
+    cursor.execute("""
+        UPDATE businesses SET status = 'call_only'
+        WHERE whatsapp_failed = 1 AND status = 'new'
+    """)
 
     conn.commit()
     conn.close()
